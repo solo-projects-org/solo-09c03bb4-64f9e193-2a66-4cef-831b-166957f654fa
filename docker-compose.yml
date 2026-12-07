@@ -1,0 +1,23 @@
+services:
+  carbon-app:
+    build: .
+    image: carbon-precast-gap:latest
+    container_name: carbon-precast-gap
+    restart: unless-stopped
+    ports:
+      # 网页与 API：http://localhost:5000
+      - "5000:5000"
+    environment:
+      # SQLite 核算批次库目录（挂载卷，重建容器不丢批次）
+      CARBON_DATA_DIR: /app/data
+    volumes:
+      - carbon-data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=5).status==200 else 1)"]
+      interval: 10s
+      timeout: 8s
+      retries: 12
+      start_period: 25s
+
+volumes:
+  carbon-data:

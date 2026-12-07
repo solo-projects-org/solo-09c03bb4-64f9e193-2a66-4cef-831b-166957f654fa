@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%230f7a5c'/%3E%3Ctext x='50' y='66' font-size='34' text-anchor='middle' fill='white' font-family='monospace' font-weight='bold'%3ECO2%3C/text%3E%3C/svg%3E">
+  <title>预制厂碳盘查 · 合格配方最小碳排差额分析</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark">CO₂</span>
+    <div>
+      <h1>预制厂碳盘查 · 配方最低碳排差额</h1>
+      <p class="subtitle">材料因子为闭区间、参考配方核证区间共同约束可行因子；逐套求最小可达差额，附因子取值与入选配方排放供复算</p>
+    </div>
+  </div>
+  <div class="batch-badge" id="batchBadge" title="当前每次查询只使用这一个生效批次">
+    <span class="badge-label">生效批次</span>
+    <strong id="batchNo">加载中…</strong>
+    <span class="badge-meta" id="batchMeta"></span>
+  </div>
+</header>
+
+<main class="container">
+
+  <!-- 操作工具栏 -->
+  <section class="card toolbar-card" aria-label="批次操作">
+    <div class="toolbar">
+      <button class="btn btn-primary" id="btnUpload">⬆ 上传整批 JSON</button>
+      <button class="btn" id="btnLoadSample">载入内置样例</button>
+      <a class="btn" href="/sample.json" download="sample.json">下载样例 JSON</a>
+      <button class="btn btn-ghost" id="btnHistory">批次历史</button>
+      <span class="toolbar-hint">新数据校验/求解矛盾或保存失败时，自动沿用原生效批次</span>
+      <input type="file" id="fileInput" accept=".json,application/json" hidden>
+    </div>
+    <div class="dropzone" id="dropzone" tabindex="0"
+         aria-label="拖拽 JSON 文件到此处上传，或点击选择文件">
+      将 JSON 文件拖到此处，或 <button type="button" class="link-btn" id="dropPick">点击选择文件</button>（最多 80 套合格配方）
+    </div>
+    <details class="paste-box">
+      <summary>没有文件？粘贴 JSON 文本上传</summary>
+      <textarea id="pasteArea" spellcheck="false" placeholder='{"materials":[...],"recipes":[...],"references":[...]}'></textarea>
+      <div class="paste-actions">
+        <button class="btn btn-primary" id="btnPasteUpload">上传粘贴的 JSON</button>
+        <button class="btn btn-ghost" id="btnFillSample">把样例填入文本框</button>
+      </div>
+    </details>
+    <div id="alertBox" class="alert" hidden role="alert"></div>
+  </section>
+
+  <!-- 批次概览 -->
+  <section class="card" id="overviewCard">
+    <div class="card-head">
+      <h2>当前批次数据</h2>
+      <div class="chips" id="summaryChips"></div>
+    </div>
+    <div id="referencePanel" class="reference-panel"></div>
+  </section>
+
+  <!-- 配方勾选矩阵 -->
+  <section class="card">
+    <div class="card-head">
+      <h2>勾选要对比的入选配方</h2>
+      <div class="selection-controls">
+        <span class="sel-count" id="selCount">已选 0 套</span>
+        <button class="btn btn-small" id="btnSelectAll">全选</button>
+        <button class="btn btn-small" id="btnClear">清空</button>
+        <button class="btn btn-primary btn-small" id="btnAnalyze">重新计算差额</button>
+      </div>
+    </div>
+    <div class="table-scroll" id="recipeTableWrap">
+      <table class="matrix-table" id="recipeTable">
+        <thead></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p class="hint">勾选状态变化后会自动重新计算；可反复勾选/取消。每套配方独立求解一组最优因子，因此不同配方的复算因子可能不同。</p>
+  </section>
+
+  <!-- 结果 -->
+  <section class="card" id="resultsCard">
+    <div class="card-head">
+      <h2>逐套最小差额结果</h2>
+      <div class="selection-controls">
+        <span class="result-batch" id="resultBatch"></span>
+        <button class="btn btn-small" id="btnExpandAll">全部展开明细</button>
+        <button class="btn btn-small" id="btnExport" disabled>导出结果 JSON</button>
+      </div>
+    </div>
+    <div id="resultsStatus" class="results-status"></div>
+    <div class="table-scroll">
+      <table class="result-table" id="resultTable" hidden>
+        <thead>
+          <tr>
+            <th class="col-rank">序号</th>
+            <th>配方</th>
+            <th class="num">最小可达差额 <span class="th-unit">kgCO₂e/m³</span></th>
+            <th>结论</th>
+            <th class="col-actions">复算明细</th>
+          </tr>
+        </thead>
+        <tbody id="resultTbody"></tbody>
+      </table>
+    </div>
+    <div id="resultDetails"></div>
+  </section>
+
+  <!-- 格式说明 -->
+  <section class="card">
+    <details>
+      <summary class="schema-summary">上传 JSON 的数据格式（字段名支持常见中英文别名）</summary>
+      <div class="schema-doc">
+        <p>顶层三个数组：<code>materials</code>（材料，含 <code>id/name</code> 与闭区间
+        <code>factor_min/factor_max</code> 或 <code>factor:[下限,上限]</code>）、
+        <code>recipes</code>（最多 80 套合格配方，<code>usage</code> 为每立方米用量）、
+        <code>references</code>（参考配方，<code>usage</code> 与核证闭区间
+        <code>certified_min/certified_max</code>）。</p>
+        <p><code>usage</code> 支持三种写法：① 与 materials 同序的数值数组；
+        ② <code>{"水泥": 320, "砂": 700}</code> 的材料键映射（键可用 id 或名称）；
+        ③ <code>[{"material":"cement","quantity":320}]</code> 明细数组。</p>
+        <p>计算模型：总排放 E(f)=Σ 用量×因子；可行因子须同时满足各材料区间与全部参考配方核证区间；
+        对每套勾选配方 i 求 min δ，约束 δ ≥ E_i(f)−E_j(f)（所有勾选配方 j）。
+        δ=0 表示该配方可在某组可行因子下达到入选最低排放（允许并列）。</p>
+        <p>可直接下载 <a href="/sample.json" download="sample.json">sample.json</a> 作为模板。</p>
+      </div>
+    </details>
+  </section>
+
+  <footer class="footer">
+    <span>Flask + SQLite + SciPy/HiGHS · 每个核算批次整包保存、不可变；查询始终读取唯一生效批次。</span>
+  </footer>
+</main>
+
+<!-- 批次历史弹窗 -->
+<div class="modal-overlay" id="historyModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
+    <div class="modal-head">
+      <h3 id="historyTitle">核算批次历史</h3>
+      <button class="modal-close" id="btnCloseHistory" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body">
+      <p class="hint">换报上传成功后新批次自动成为唯一生效批次；矛盾或保存失败的上传不会改变生效批次。查询与分析只使用带 <b>生效中</b> 标记的批次。</p>
+      <div class="table-scroll">
+        <table class="history-table">
+          <thead><tr><th>批次号</th><th>名称</th><th>入库时间(UTC)</th><th>配方</th><th>材料</th><th>参考</th><th>来源</th><th>状态</th></tr></thead>
+          <tbody id="historyTbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
