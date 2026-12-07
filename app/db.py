@@ -24,6 +24,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("CARBON_DATA_DIR", str(BASE_DIR / "data")))
 DB_PATH = DATA_DIR / "carbon.db"
 SAMPLE_PATH = BASE_DIR / "sample" / "sample.json"
+ARCHIVE_SAMPLE_PATH = BASE_DIR / "sample" / "archive-sample.json"
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS batches (

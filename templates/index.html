@@ -30,7 +30,9 @@
     <div class="toolbar">
       <button class="btn btn-primary" id="btnUpload">⬆ 上传整批 JSON</button>
       <button class="btn" id="btnLoadSample">载入内置样例</button>
+      <button class="btn" id="btnLoadArchiveSample">载入归档示例（6 条核证）</button>
       <a class="btn" href="/sample.json" download="sample.json">下载样例 JSON</a>
+      <a class="btn" href="/archive-sample.json" download="archive-sample.json">下载归档示例</a>
       <button class="btn btn-ghost" id="btnHistory">批次历史</button>
       <span class="toolbar-hint">新数据校验/求解矛盾或保存失败时，自动沿用原生效批次</span>
       <input type="file" id="fileInput" accept=".json,application/json" hidden>
@@ -57,6 +59,31 @@
       <div class="chips" id="summaryChips"></div>
     </div>
     <div id="referencePanel" class="reference-panel"></div>
+  </section>
+
+  <!-- 年度整理：核证参考记录归档 -->
+  <section class="card" id="archiveCard">
+    <div class="card-head">
+      <h2>年度整理 · 核证参考记录归档</h2>
+      <div class="selection-controls">
+        <span class="sel-count" id="archiveSelCount">待整理候选 0 / 10 条</span>
+        <button class="btn btn-small" id="btnArchiveSelectAll">全选候选</button>
+        <button class="btn btn-small" id="btnArchiveClear">清空候选</button>
+        <button class="btn btn-primary btn-small" id="btnArchivePlan">试算最小保留方案</button>
+      </div>
+    </div>
+    <p class="hint">
+      勾选最多 <b>10 条</b>“待整理”的核证参考记录（每条记录的核证上下限整体留或撤），未勾选的记录照留在新批。
+      系统在候选中搜索<b>数量最少的一组留下</b>，使新批允许的整组材料因子取值与原批<b>完全相同</b>（逐条 LP 蕴含校验）。
+      试算只读取生效批次、不写库，期间仍可换报；确认时若原批已被换掉会提示重新核对。
+    </p>
+    <div class="table-scroll">
+      <table class="matrix-table" id="archiveTable">
+        <thead></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div id="archivePlanWrap" class="archive-plan" hidden></div>
   </section>
 
   <!-- 配方勾选矩阵 -->
@@ -153,6 +180,21 @@
 </div>
 
 <div class="toast" id="toast" hidden></div>
+
+<!-- 归档确认弹窗 -->
+<div class="modal-overlay" id="archiveModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="archiveModalTitle">
+    <div class="modal-head">
+      <h3 id="archiveModalTitle">确认发布归档新批</h3>
+      <button class="modal-close" id="btnCloseArchive" aria-label="关闭">✕</button>
+    </div>
+    <div class="modal-body" id="archiveModalBody"></div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" id="btnArchiveCancel">取消（继续试算）</button>
+      <button class="btn btn-primary" id="btnArchiveConfirm">确认发布新批</button>
+    </div>
+  </div>
+</div>
 
 <script src="/static/app.js"></script>
 </body>

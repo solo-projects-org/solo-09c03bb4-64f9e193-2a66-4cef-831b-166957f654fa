@@ -1,0 +1,254 @@
+{
+  "schema_version": "1.0",
+  "name": "年度整理归档示例批次（6 条核证参考，含冗余与重复记录）",
+  "description": "归档演示样例：在原 2 条核证参考之外加入 1 条宽松重复（REF-C）、2 条同区间重复（REF-D/REF-E，共同承重、留一即可）与 1 条独立约束（REF-F）。勾选 REF-C/REF-D/REF-E/REF-F 四条候选后，最小保留方案应只留 REF-D、REF-F，撤下 REF-C 与 REF-E，且新批可行因子域与原批完全相同。",
+  "materials": [
+    {
+      "id": "cement",
+      "name": "普通硅酸盐水泥 P·O42.5",
+      "unit": "kgCO2e/kg",
+      "factor_min": 0.72,
+      "factor_max": 0.95
+    },
+    {
+      "id": "flyash",
+      "name": "粉煤灰 II级",
+      "unit": "kgCO2e/kg",
+      "factor_min": 0.02,
+      "factor_max": 0.12
+    },
+    {
+      "id": "slag",
+      "name": "矿渣粉 S95",
+      "unit": "kgCO2e/kg",
+      "factor_min": 0.05,
+      "factor_max": 0.2
+    },
+    {
+      "id": "sand",
+      "name": "天然砂（中砂）",
+      "unit": "kgCO2e/kg",
+      "factor_min": 0.004,
+      "factor_max": 0.018
+    },
+    {
+      "id": "gravel",
+      "name": "碎石 5-25mm",
+      "unit": "kgCO2e/kg",
+      "factor_min": 0.002,
+      "factor_max": 0.012
+    },
+    {
+      "id": "admix",
+      "name": "聚羧酸高性能减水剂",
+      "unit": "kgCO2e/kg",
+      "factor_min": 0.8,
+      "factor_max": 1.6
+    },
+    {
+      "id": "water",
+      "name": "拌合水",
+      "unit": "kgCO2e/kg",
+      "factor_min": 0.0001,
+      "factor_max": 0.001
+    }
+  ],
+  "recipes": [
+    {
+      "id": "R-C25-01",
+      "name": "C25 常规配合比",
+      "usage": {
+        "cement": 240,
+        "flyash": 70,
+        "slag": 0,
+        "sand": 780,
+        "gravel": 1050,
+        "admix": 5.0,
+        "water": 170
+      }
+    },
+    {
+      "id": "R-C30-01",
+      "name": "C30 常规配合比",
+      "usage": {
+        "cement": 280,
+        "flyash": 60,
+        "slag": 0,
+        "sand": 720,
+        "gravel": 1080,
+        "admix": 6.0,
+        "water": 160
+      }
+    },
+    {
+      "id": "R-C30-02",
+      "name": "C30 高掺粉煤灰配合比",
+      "usage": {
+        "cement": 220,
+        "flyash": 120,
+        "slag": 0,
+        "sand": 700,
+        "gravel": 1100,
+        "admix": 5.5,
+        "water": 155
+      }
+    },
+    {
+      "id": "R-C35-01",
+      "name": "C35 掺矿渣配合比",
+      "usage": {
+        "cement": 320,
+        "flyash": 50,
+        "slag": 40,
+        "sand": 680,
+        "gravel": 1050,
+        "admix": 7.0,
+        "water": 160
+      }
+    },
+    {
+      "id": "R-C40-01",
+      "name": "C40 低碳复合胶凝配合比",
+      "usage": {
+        "cement": 240,
+        "flyash": 80,
+        "slag": 120,
+        "sand": 660,
+        "gravel": 1020,
+        "admix": 8.0,
+        "water": 150
+      }
+    },
+    {
+      "id": "R-C40-02",
+      "name": "C40 常规高水泥配合比",
+      "usage": {
+        "cement": 360,
+        "flyash": 0,
+        "slag": 60,
+        "sand": 640,
+        "gravel": 1080,
+        "admix": 8.5,
+        "water": 165
+      }
+    },
+    {
+      "id": "R-C35-02",
+      "name": "C35 早强配合比",
+      "usage": {
+        "cement": 340,
+        "flyash": 30,
+        "slag": 30,
+        "sand": 700,
+        "gravel": 1060,
+        "admix": 7.5,
+        "water": 158
+      }
+    },
+    {
+      "id": "R-C25-02",
+      "name": "C25 大掺量低碳配合比",
+      "usage": {
+        "cement": 200,
+        "flyash": 100,
+        "slag": 20,
+        "sand": 800,
+        "gravel": 1040,
+        "admix": 4.5,
+        "water": 175
+      }
+    }
+  ],
+  "references": [
+    {
+      "id": "REF-A",
+      "name": "A 标段 C30 核证参考配方",
+      "usage": {
+        "cement": 300,
+        "flyash": 80,
+        "slag": 0,
+        "sand": 700,
+        "gravel": 1100,
+        "admix": 6.5,
+        "water": 160
+      },
+      "certified_min": 255.0,
+      "certified_max": 305.0
+    },
+    {
+      "id": "REF-B",
+      "name": "B 标段 C40 核证参考配方",
+      "usage": {
+        "cement": 260,
+        "flyash": 100,
+        "slag": 80,
+        "sand": 680,
+        "gravel": 1060,
+        "admix": 7.2,
+        "water": 155
+      },
+      "certified_min": 235.0,
+      "certified_max": 280.0
+    },
+    {
+      "id": "REF-C",
+      "name": "A 标段宽松复核记录（可撤）",
+      "usage": {
+        "cement": 300,
+        "flyash": 80,
+        "slag": 0,
+        "sand": 700,
+        "gravel": 1100,
+        "admix": 6.5,
+        "water": 160
+      },
+      "certified_min": 200.0,
+      "certified_max": 360.0
+    },
+    {
+      "id": "REF-D",
+      "name": "D 标段首次核证（重复对之一，需留一条）",
+      "usage": {
+        "cement": 340,
+        "flyash": 30,
+        "slag": 30,
+        "sand": 700,
+        "gravel": 1060,
+        "admix": 7.5,
+        "water": 158
+      },
+      "certified_min": 270.0,
+      "certified_max": 290.0
+    },
+    {
+      "id": "REF-E",
+      "name": "E 标段复核归档（与 REF-D 同区间，重复对之一）",
+      "usage": {
+        "cement": 340,
+        "flyash": 30,
+        "slag": 30,
+        "sand": 700,
+        "gravel": 1060,
+        "admix": 7.5,
+        "water": 158
+      },
+      "certified_min": 270.0,
+      "certified_max": 290.0
+    },
+    {
+      "id": "REF-F",
+      "name": "F 标段 C40 低碳核证（独立约束，不可撤）",
+      "usage": {
+        "cement": 240,
+        "flyash": 80,
+        "slag": 120,
+        "sand": 660,
+        "gravel": 1020,
+        "admix": 8.0,
+        "water": 150
+      },
+      "certified_min": 205.0,
+      "certified_max": 240.0
+    }
+  ]
+}

@@ -21,9 +21,13 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from app import db  # noqa: E402
-from app.optimizer import ContradictionError, analyze_selection, assert_feasible, solve_recipe_gap  # noqa: E402
+from app.archive import (ArchiveError, build_archived_data,  # noqa: E402
+                         normalize_candidates, plan_archive)
+from app.optimizer import (ContradictionError, analyze_selection,  # noqa: E402
+                           assert_feasible, solve_recipe_gap)
 from app.schema import SchemaError, parse_batch, parse_json_bytes  # noqa: E402
-from app.services import UploadError, bootstrap_seed, ingest_raw, run_analysis  # noqa: E402
+from app.services import (UploadError, bootstrap_seed, commit_archive,  # noqa: E402
+                          ingest_raw, run_analysis, run_archive_plan)
 from app.web import create_app  # noqa: E402
 
 PASS = 0
@@ -441,11 +445,351 @@ def test_concurrency() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 7. JS 语法检查（若 node 可用）
+# 7. 年度整理：最小保留子集数学正确性
 # ---------------------------------------------------------------------------
 
+ARCHIVE_HAND_CASE = {
+    "name": "归档手工案例",
+    "materials": [
+        {"id": "f1", "name": "因子1", "factor_min": 1.0, "factor_max": 3.0},
+        {"id": "f2", "name": "因子2", "factor_min": 2.0, "factor_max": 4.0},
+    ],
+    "recipes": [
+        {"id": "A", "name": "A", "usage": [1, 0]},
+        {"id": "B", "name": "B", "usage": [0, 1]},
+        {"id": "C", "name": "C", "usage": [1, 1]},
+    ],
+    "references": [
+        {"id": "REF1", "name": "f1+f2=4 强约束", "usage": [1, 1],
+         "certified_min": 4.0, "certified_max": 4.0},
+        {"id": "REF2", "name": "f1∈[1,5] 冗余", "usage": [1, 0],
+         "certified_min": 1.0, "certified_max": 5.0},
+        {"id": "REF3", "name": "f2∈[2.5,4] 非冗余", "usage": [0, 1],
+         "certified_min": 2.5, "certified_max": 4.0},
+    ],
+}
+
+
+def test_archive_math() -> None:
+    section("7. 年度整理：最小保留子集与可行域等价")
+    d = parse_batch(ARCHIVE_HAND_CASE)
+    assert_feasible(d)
+
+    # 候选 REF2/REF3：REF2 可撤、REF3 必须留
+    p = plan_archive(d, [1, 2])
+    check("候选[1,2] 撤下冗余 REF2", p["remove_indices"] == [1], str(p["remove_indices"]))
+    check("候选[1,2] 保留非冗余 REF3", p["kept_candidate_indices"] == [2],
+          str(p["kept_candidate_indices"]))
+    check("保留索引含照留 REF1", p["keep_indices"] == [0, 2], str(p["keep_indices"]))
+    check("撤下记录逐条蕴含校验通过", all(c["holds"] for c in p["removed_checks"]))
+    check("枚举子集数与 LP 次数为正", p["subsets_checked"] >= 1 and p["lp_solves"] >= 2)
+    chk = p["removed_checks"][0]
+    check("撤下记录在保留域上的极值仍在核证区间内",
+          chk["min_on_kept_domain"] >= chk["lo"] - 1e-7
+          and chk["max_on_kept_domain"] <= chk["hi"] + 1e-7,
+          str((chk["min_on_kept_domain"], chk["max_on_kept_domain"])))
+
+    # 只选冗余记录：0 保留即可撤
+    p2 = plan_archive(d, [1])
+    check("单条冗余候选可全撤", p2["kept_candidate_indices"] == [] and p2["remove_indices"] == [1])
+
+    # 只选非冗余记录：撤不掉，全部保留，无 removed_checks
+    p3 = plan_archive(d, [2])
+    check("单条非冗余候选必须保留", p3["kept_candidate_indices"] == [2]
+          and p3["remove_indices"] == [] and p3["removed_checks"] == [])
+
+    # 候选含强约束 REF1：REF1 必须留
+    p4 = plan_archive(d, [0, 1])
+    check("强约束 REF1 不可撤", p4["kept_candidate_indices"] == [0]
+          and p4["remove_indices"] == [1])
+
+    # 可行域等价：新旧批次在多方向上的 LP 极值点完全一致
+    import itertools
+    from app.optimizer import _factor_bounds, _reference_rows, _solve_lp
+
+    def extremes(data):
+        m = len(data["materials"])
+        rows, rhs = _reference_rows(data, m)
+        bounds = _factor_bounds(data)
+        out = []
+        for direction in itertools.product([-1, 0, 1], repeat=m):
+            if not any(direction):
+                continue
+            res = _solve_lp([-x for x in direction], rows, rhs, bounds)
+            out.append(tuple(round(float(x), 9) for x in res.x))
+        return out
+
+    new_data = build_archived_data(d, p["keep_indices"])
+    check("归档新批参考数减少", len(new_data["references"]) == 2
+          and [r["id"] for r in new_data["references"]] == ["REF1", "REF3"])
+    check("材料与配方原样保留",
+          new_data["materials"] == d["materials"]
+          and new_data["recipes"] == d["recipes"])
+    check("新旧可行域在所有方向极值相同", extremes(d) == extremes(new_data))
+
+    # 差额分析结果逐套相同（核算允许的因子取值完全相同 ⇒ 最小差额相同）
+    sel = [0, 1, 2]
+    g0 = [(r["target_id"], round(r["gap"], 9)) for r in analyze_selection(d, sel)["results"]]
+    g1 = [(r["target_id"], round(r["gap"], 9))
+          for r in analyze_selection(new_data, sel)["results"]]
+    check("新旧批次最小差额逐套一致", g0 == g1, f"{g0} vs {g1}")
+
+    # 归一化：id/下标混合、去重排序、上限 10、越界
+    check("候选 id/下标混合归一化", normalize_candidates(d, ["REF2", 1, 2]) == [1, 2])
+    check("字符串数字下标归一化", normalize_candidates(d, ["0", 1]) == [0, 1])
+    try:
+        normalize_candidates(d, list(range(11)))
+        check("超过 10 条候选应拒绝", False)
+    except ArchiveError:
+        check("超过 10 条候选应拒绝", True)
+    try:
+        normalize_candidates(d, [99])
+        check("候选越界应拒绝", False)
+    except ArchiveError:
+        check("候选越界应拒绝", True)
+    try:
+        normalize_candidates(d, [])
+        check("空候选应拒绝", False)
+    except ArchiveError:
+        check("空候选应拒绝", True)
+    try:
+        normalize_candidates(d, [True])
+        check("布尔候选应拒绝", False)
+    except ArchiveError:
+        check("布尔候选应拒绝", True)
+
+    # 名称回退与深拷贝
+    nm = build_archived_data(d, [0, 1], new_name="显式名称")["name"]
+    check("显式新批名称生效", nm == "显式名称", nm)
+    nm2 = build_archived_data(d, [0, 1], new_name="   ")["name"]
+    check("空白名称回退默认后缀", nm2.endswith("（年度整理归档）"), nm2)
+    copied = build_archived_data(d, [0, 1])
+    copied["materials"][0]["lo"] = 999.0
+    check("新批深拷贝不改原批", d["materials"][0]["lo"] != 999.0)
+
+    # 全撤情形：新批参考可为空（仅剩材料盒子），默认名称可用
+    loose = parse_batch({
+        "name": "全撤案例",
+        "materials": [{"id": "m1", "factor_min": 0.0, "factor_max": 1.0},
+                      {"id": "m2", "factor_min": 0.0, "factor_max": 1.0}],
+        "recipes": [{"id": "r", "usage": [1, 1]}],
+        "references": [
+            {"id": "X", "name": "宽松1", "usage": [1, 0],
+             "certified_min": -5.0, "certified_max": 5.0},
+            {"id": "Y", "name": "宽松2", "usage": [0, 1],
+             "certified_min": -5.0, "certified_max": 5.0},
+        ],
+    })
+    pl = plan_archive(loose, [0, 1])
+    check("全部候选可撤时新批参考为空",
+          pl["remove_indices"] == [0, 1] and pl["kept_candidate_indices"] == [])
+    check("全撤后构造的新批 references 为空",
+          build_archived_data(loose, pl["keep_indices"])["references"] == [])
+
+    # 点值（等式）参考记录：上下限整体留撤，等式承重必留
+    point = parse_batch({
+        "name": "点值案例",
+        "materials": [{"id": "m", "factor_min": 0.0, "factor_max": 2.0}],
+        "recipes": [{"id": "r", "usage": [1]}],
+        "references": [
+            {"id": "EQ", "name": "等式 f=1", "usage": [1],
+             "certified_min": 1.0, "certified_max": 1.0},
+            {"id": "LOOSE", "name": "宽松", "usage": [1],
+             "certified_min": 0.5, "certified_max": 1.5},
+        ],
+    })
+    pp = plan_archive(point, [0, 1])
+    check("等式约束必留、被蕴含的宽松记录可撤",
+          pp["kept_candidate_indices"] == [0] and pp["remove_indices"] == [1],
+          str((pp["kept_candidate_indices"], pp["remove_indices"])))
+
+
+# ---------------------------------------------------------------------------
+# 8. 归档示例样例文件
+# ---------------------------------------------------------------------------
+
+
+def test_archive_sample_file() -> None:
+    section("8. 归档示例样例（sample/archive-sample.json）")
+    path = ROOT / "sample" / "archive-sample.json"
+    check("归档样例文件存在", path.exists())
+    d = parse_json_bytes(path.read_bytes())
+    check("归档样例 7 材料 / 8 配方 / 6 参考",
+          len(d["materials"]) == 7 and len(d["recipes"]) == 8 and len(d["references"]) == 6,
+          f"{len(d['materials'])}/{len(d['recipes'])}/{len(d['references'])}")
+    assert_feasible(d)
+    check("归档样例可行域非空", True)
+    ids = [r["id"] for r in d["references"]]
+    check("参考记录编号 REF-A..REF-F", ids == ["REF-A", "REF-B", "REF-C", "REF-D",
+                                                "REF-E", "REF-F"], str(ids))
+    # 主场景：候选 REF-C/REF-D/REF-E/REF-F = 下标 2,3,4,5
+    p = plan_archive(d, [2, 3, 4, 5])
+    check("主场景撤下 2 条（宽松重复+重复对之一）", p["remove_indices"] == [2, 4],
+          str(p["remove_indices"]))
+    check("主场景候选保留 REF-D、REF-F", p["kept_candidate_indices"] == [3, 5],
+          str(p["kept_candidate_indices"]))
+    check("主场景蕴含校验全部通过", all(c["holds"] for c in p["removed_checks"]))
+    # 重复对单独作为候选：留一撤一
+    pde = plan_archive(d, [3, 4])
+    check("重复对留一撤一", pde["kept_candidate_indices"] == [3]
+          and pde["remove_indices"] == [4], str(pde["remove_indices"]))
+
+
+# ---------------------------------------------------------------------------
+# 9. 归档 HTTP 全链路、换报冲突与保存失败保旧批
+# ---------------------------------------------------------------------------
+
+
+def test_archive_http() -> None:
+    section("9. 归档 HTTP 全链路（临时库）")
+    tmpdir = tempfile.mkdtemp(prefix="carbon-archive-")
+    db_path = Path(tmpdir) / "archive.db"
+    app = create_app({"DB_PATH": str(db_path), "AUTO_SEED": False, "TESTING": True})
+    client = app.test_client()
+
+    # 入库归档示例
+    sample_raw = (ROOT / "sample" / "archive-sample.json").read_bytes()
+    resp = client.post("/api/upload", data=sample_raw, content_type="application/json")
+    check("上传归档示例 201", resp.status_code == 201, f"{resp.status_code} {resp.data[:200]!r}")
+    src = resp.get_json()["batch"]
+    check("示例批次含 6 条参考", src["n_references"] == 6, str(src["n_references"]))
+
+    # 归档示例静态下载
+    resp = client.get("/archive-sample.json")
+    check("GET /archive-sample.json 200", resp.status_code == 200
+          and json.loads(resp.data)["references"])
+
+    # 载入归档示例接口
+    resp = client.post("/api/load-archive-sample")
+    check("POST /api/load-archive-sample 201", resp.status_code == 201,
+          f"{resp.status_code} {resp.data[:200]!r}")
+    src = resp.get_json()["batch"]
+
+    # 非法候选
+    resp = client.post("/api/archive/plan", json={"selected": []})
+    check("空候选试算 → 400", resp.status_code == 400
+          and resp.get_json()["error"]["code"] == "bad_archive_selection")
+    resp = client.post("/api/archive/plan", json={"selected": list(range(11))})
+    check("超 10 条候选 → 400", resp.status_code == 400)
+    resp = client.post("/api/archive/plan", data="not json", content_type="application/json")
+    check("试算坏 JSON → 400", resp.status_code == 400)
+
+    # 试算主场景
+    resp = client.post("/api/archive/plan", json={"selected": [2, 3, 4, 5]})
+    check("试算 200", resp.status_code == 200, f"{resp.status_code} {resp.data[:200]!r}")
+    plan = resp.get_json()
+    check("试算回显源批号", plan["source_batch_no"] == src["batch_no"])
+    check("试算撤下 REF-C/REF-E",
+          [r["id"] for r in plan["removed_records"]] == ["REF-C", "REF-E"],
+          str([r["id"] for r in plan["removed_records"]]))
+    check("试算保留 4 条", len(plan["kept_records"]) == 4
+          and plan["n_kept_from_candidates"] == 2)
+    check("试算可行域等价标记", plan["equivalent"] is True)
+    check("试算不写库、生效批次不变",
+          client.get("/api/active").get_json()["batch"]["batch_id"] == src["batch_id"])
+
+    # 确认缺 source_batch_id
+    resp = client.post("/api/archive/commit", json={"selected": [2, 3, 4, 5]})
+    check("确认缺源批次 → 400", resp.status_code == 400
+          and resp.get_json()["error"]["code"] == "bad_archive_request")
+
+    # 换报冲突：先上传另一个批次，再用旧 source_batch_id 确认 → 409 且不写新批
+    other = json.dumps({
+        "name": "冲突换报批次",
+        "materials": [{"id": "m", "factor_min": 0.0, "factor_max": 1.0}],
+        "recipes": [{"id": "r", "usage": [1.0]}],
+        "references": [],
+    }).encode()
+    resp = client.post("/api/upload", data=other, content_type="application/json")
+    check("换报上传 201", resp.status_code == 201)
+    switched = resp.get_json()["batch"]
+    resp = client.post("/api/archive/commit",
+                       json={"source_batch_id": src["batch_id"], "selected": [2, 3, 4, 5]})
+    check("原批已被换掉 → 409 batch_changed",
+          resp.status_code == 409 and resp.get_json()["error"]["code"] == "batch_changed",
+          f"{resp.status_code} {resp.data[:200]!r}")
+    active_now = client.get("/api/active").get_json()["batch"]
+    check("409 后生效批次仍是换报后的批次",
+          active_now["batch_id"] == switched["batch_id"], active_now["batch_no"])
+
+    # 换回归档示例再正常确认
+    resp = client.post("/api/load-archive-sample")
+    src2 = resp.get_json()["batch"]
+    before_n = len(client.get("/api/batches").get_json()["batches"])
+    resp = client.post("/api/archive/commit",
+                       json={"source_batch_id": src2["batch_id"],
+                             "selected": [2, 3, 4, 5], "name": "年度整理归档批"})
+    check("确认发布 201", resp.status_code == 201, f"{resp.status_code} {resp.data[:200]!r}")
+    body = resp.get_json()
+    check("新批来源标记 archive", body["batch"]["source"] == "archive")
+    check("新批参考数为 4", body["batch"]["n_references"] == 4,
+          str(body["batch"]["n_references"]))
+    check("新批材料/配方数量不变",
+          body["batch"]["n_materials"] == 7 and body["batch"]["n_recipes"] == 8)
+    check("新批名称采用传入名称", body["batch"]["name"] == "年度整理归档批")
+    check("响应 active 指向新批", body["active"]["batch_id"] == body["batch"]["batch_id"])
+    after_n = len(client.get("/api/batches").get_json()["batches"])
+    check("批次总数 +1", after_n == before_n + 1, f"{before_n}->{after_n}")
+
+    # 新批内容核验：材料/配方与原批一致，参考为保留 4 条
+    new_active = client.get("/api/active").get_json()["batch"]
+    check("生效批次已切换为归档新批", new_active["batch_id"] == body["batch"]["batch_id"])
+    new_refs = [r["id"] for r in new_active["data"]["references"]]
+    check("新批参考为 REF-A/B/D/F", new_refs == ["REF-A", "REF-B", "REF-D", "REF-F"],
+          str(new_refs))
+
+    # 新批分析结果与原批一致（可行域相同 ⇒ 最小差额相同）
+    old_active = client.get(f"/api/batches/{src2['batch_id']}").get_json()["batch"]
+    sel = list(range(8))
+    gaps_old = [(r["target_id"], round(r["gap"], 9))
+                for r in analyze_selection(old_active["data"], sel)["results"]]
+    gaps_new = [(r["target_id"], round(r["gap"], 9))
+                for r in analyze_selection(new_active["data"], sel)["results"]]
+    check("归档前后 8 套最小差额完全一致", gaps_old == gaps_new)
+    check("新批 /api/analyze 200",
+          client.post("/api/analyze", json={"selected": sel}).status_code == 200)
+
+    # 保存失败模拟：patch 保存函数 → 500 且沿用当时生效批次
+    import app.web as web_mod
+    orig_save = db.save_new_batch
+
+    def boom(*args, **kwargs):
+        raise sqlite3.OperationalError("simulated archive disk failure")
+
+    web_mod.db.save_new_batch = boom
+    try:
+        resp = client.post("/api/archive/commit",
+                           json={"source_batch_id": new_active["batch_id"],
+                                 "selected": [2, 3]})
+        check("归档保存失败 → 500 save_failed",
+              resp.status_code == 500 and resp.get_json()["error"]["code"] == "save_failed",
+              f"{resp.status_code} {resp.data[:200]!r}")
+        check("保存失败后沿用当时生效批次",
+              client.get("/api/active").get_json()["batch"]["batch_id"]
+              == new_active["batch_id"])
+    finally:
+        web_mod.db.save_new_batch = orig_save
+
+    # 审计记录含 archive 成功/失败条目
+    conn = db.connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT source, ok, code FROM upload_attempts WHERE source='archive'").fetchall()
+    finally:
+        conn.close()
+    check("审计含 archive 成功记录", any(r["ok"] == 1 for r in rows),
+          str(dict(rows[0]) if rows else None))
+    check("审计含 archive 失败记录",
+          any(r["ok"] == 0 and r["code"] == "save_failed" for r in rows))
+
+
+# ---------------------------------------------------------------------------
+# 10. JS 语法检查（若 node 可用）
+# ---------------------------------------------------------------------------
+
+
 def test_js_syntax() -> None:
-    section("7. 前端 JS 语法")
+    section("10. 前端 JS 语法")
     import shutil
     import subprocess
     node = shutil.which("node")
@@ -466,6 +810,9 @@ def main() -> int:
         test_contradiction()
         test_http_and_persistence()
         test_concurrency()
+        test_archive_math()
+        test_archive_sample_file()
+        test_archive_http()
         test_js_syntax()
     except Exception:
         global FAIL

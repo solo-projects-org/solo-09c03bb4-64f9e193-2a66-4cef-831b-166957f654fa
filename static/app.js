@@ -7,6 +7,9 @@ const state = {
   results: null,         // /api/analyze 响应
   expanded: new Set(),   // 已展开明细的结果序号（results.results 的下标）
   analyzeSeq: 0,
+  archiveCandidates: new Set(), // 年度整理：勾选的待整理核证记录下标（≤10）
+  archivePlan: null,     // /api/archive/plan 响应
+  archiveBusy: false,
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -113,6 +116,236 @@ function renderBatch() {
 
   renderRecipeTable();
   updateSelectionCount();
+  renderArchiveTable();
+}
+
+/* ---------------- 年度整理归档 ---------------- */
+
+const ARCHIVE_MAX = 10;
+
+function renderArchiveTable() {
+  const b = state.active;
+  const thead = $("#archiveTable thead");
+  const tbody = $("#archiveTable tbody");
+  const wrap = $("#archivePlanWrap");
+  if (wrap) wrap.hidden = true;
+  state.archivePlan = null;
+  if (!b) return;
+  const refs = b.data.references || [];
+
+  if (!refs.length) {
+    thead.innerHTML = "";
+    tbody.innerHTML = `<tr><td class="ref-empty">本批次没有核证参考记录，无需年度整理。</td></tr>`;
+    updateArchiveCount();
+    return;
+  }
+
+  thead.innerHTML = `<tr>
+      <th class="col-check">待整理</th>
+      <th class="recipe-cell">核证参考记录（上下限整体留/撤）</th>
+      <th class="num">核证下限 L</th>
+      <th class="num">核证上限 U</th>
+      <th>状态</th>
+    </tr>`;
+
+  tbody.innerHTML = refs.map((r, i) => {
+    const checked = state.archiveCandidates.has(i);
+    const disabled = !checked && state.archiveCandidates.size >= ARCHIVE_MAX;
+    return `<tr data-ref-idx="${i}" class="${checked ? "checked" : ""}">
+      <td class="col-check"><input type="checkbox" class="arc-chk" data-idx="${i}"
+          ${checked ? "checked" : ""} ${disabled ? "disabled" : ""}
+          aria-label="勾选 ${esc(r.name)} 为待整理记录"></td>
+      <td class="recipe-cell">
+        <span class="r-name">${esc(r.name)}</span>
+        <span class="r-id">${esc(r.id)} · 核证记录 #${i + 1}</span>
+      </td>
+      <td class="num">${fmtSmart(r.lo)}</td>
+      <td class="num">${fmtSmart(r.hi)}</td>
+      <td class="arc-status" data-status="${i}">${checked ? "候选撤下（待试算）" : "照留新批"}</td>
+    </tr>`;
+  }).join("");
+  updateArchiveCount();
+}
+
+function updateArchiveCount() {
+  const n = state.active ? (state.active.data.references || []).length : 0;
+  const el = $("#archiveSelCount");
+  el.textContent = `待整理候选 ${state.archiveCandidates.size} / ${ARCHIVE_MAX} 条（共 ${n} 条核证记录）`;
+}
+
+function archiveCandidatesSorted() {
+  return Array.from(state.archiveCandidates).sort((a, b) => a - b);
+}
+
+function resetArchiveSelection() {
+  state.archiveCandidates = new Set();
+  state.archivePlan = null;
+  const wrap = $("#archivePlanWrap");
+  if (wrap) { wrap.hidden = true; wrap.innerHTML = ""; }
+}
+
+async function runArchivePlan() {
+  if (!state.active) return;
+  const sel = archiveCandidatesSorted();
+  const wrap = $("#archivePlanWrap");
+  if (!sel.length) {
+    showAlert("warn", "请先勾选至少 1 条待整理的核证记录（最多 10 条）。");
+    return;
+  }
+  state.archiveBusy = true;
+  wrap.hidden = false;
+  wrap.innerHTML = `<div class="results-status"><span class="spinner"></span>
+    正在枚举保留子集并做可行域等价 LP 校验（候选 ${sel.length} 条，最多 2^${sel.length}=${2 ** sel.length} 个子集）…</div>`;
+  try {
+    const plan = await apiFetch("/api/archive/plan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ selected: sel }),
+    });
+    // 试算期间可能已换报：源批次与当前生效批次不一致则要求重新核对。
+    if (state.active && plan.source_batch_id !== state.active.batch_id) {
+      wrap.hidden = true;
+      showAlert("warn", `试算依据的批次已切换（当前生效 ${state.active.batch_no}），请重新勾选并试算。`);
+      return;
+    }
+    state.archivePlan = plan;
+    renderArchivePlan(plan);
+  } catch (err) {
+    wrap.innerHTML = `<div class="results-status" style="color:var(--danger)">试算失败：${esc(err.message)}</div>`;
+  } finally {
+    state.archiveBusy = false;
+  }
+}
+
+function renderArchivePlan(plan) {
+  const wrap = $("#archivePlanWrap");
+  const removedChecks = plan.removed_checks || [];
+  const checkRows = removedChecks.length
+    ? removedChecks.map(c => `
+      <tr>
+        <td><b>${esc(c.id)}</b><div class="factor-range">${esc(c.name)} · #${c.index + 1}</div></td>
+        <td class="num">[${fmtSmart(c.lo)}, ${fmtSmart(c.hi)}]</td>
+        <td class="num">[${fmtSmart(c.min_on_kept_domain)}, ${fmtSmart(c.max_on_kept_domain)}]</td>
+        <td>${c.holds ? '<span class="ok">✓ 仍被蕴含</span>' : '<span class="bad">✗ 会改变可行域</span>'}</td>
+      </tr>`).join("")
+    : `<tr><td colspan="4" class="factor-range">本次没有撤下任何候选记录（全部候选均为不可撤约束，已全部保留）。</td></tr>`;
+
+  wrap.innerHTML = `
+    <div class="plan-summary">
+      <span class="badge tie">可行域与原批完全相同：${plan.equivalent ? "是" : "否"}</span>
+      <span class="chip neutral">候选 ${plan.n_candidates ?? plan.candidates.length} 条</span>
+      <span class="chip">保留 ${plan.kept_records.length} 条（其中候选留 ${plan.n_kept_from_candidates} 条）</span>
+      <span class="chip neutral">撤下 ${plan.removed_records.length} 条</span>
+      <span class="chip neutral">枚举子集 ${plan.subsets_checked} 个 · LP ${plan.lp_solves} 次 · ${fmtNum(plan.elapsed_ms, 1)} ms</span>
+    </div>
+    <div class="plan-columns">
+      <div class="plan-block plan-keep">
+        <h4>保留项（随原材料、原配方发布到新批，${plan.kept_records.length} 条）</h4>
+        <ul class="plan-list">
+          ${plan.kept_records.map(r => `<li><span class="ok">留</span> <b>${esc(r.id)}</b>
+            <span class="factor-range">${esc(r.name)}</span>
+            <span class="factor-range">[${fmtSmart(r.lo)}, ${fmtSmart(r.hi)}]</span></li>`).join("")}
+        </ul>
+      </div>
+      <div class="plan-block plan-remove">
+        <h4>撤下项（留在旧批，${plan.removed_records.length} 条）</h4>
+        <ul class="plan-list">
+          ${plan.removed_records.length
+            ? plan.removed_records.map(r => `<li><span class="bad">撤</span> <b>${esc(r.id)}</b>
+                <span class="factor-range">${esc(r.name)}</span>
+                <span class="factor-range">[${fmtSmart(r.lo)}, ${fmtSmart(r.hi)}]</span></li>`).join("")
+            : `<li class="factor-range">无撤下项。</li>`}
+        </ul>
+      </div>
+    </div>
+    <details class="plan-checks" ${removedChecks.length ? "" : "hidden"}>
+      <summary>撤下记录的可行域蕴含校验（在保留域上的极值仍落在各自核证闭区间内）</summary>
+      <div class="table-scroll">
+        <table class="mini-table">
+          <thead><tr><th>撤下记录</th><th>原核证闭区间</th><th>保留域上的取值范围</th><th>结论</th></tr></thead>
+          <tbody>${checkRows}</tbody>
+        </table>
+      </div>
+    </details>
+    <div class="plan-actions">
+      <button class="btn btn-primary" id="btnOpenArchiveConfirm">确认发布归档新批</button>
+      <span class="toolbar-hint">确认后用原材料、原配方与保留记录发布新批；发布失败则沿用当时的生效批次。</span>
+    </div>`;
+}
+
+function openArchiveConfirm() {
+  const plan = state.archivePlan;
+  if (!plan) { showAlert("warn", "请先试算归档方案。"); return; }
+  const body = $("#archiveModalBody");
+  body.innerHTML = `
+    <p>将基于原批 <b>${esc(plan.source_batch_no)}</b> 发布归档新批：</p>
+    <ul class="plan-list">
+      <li>原材料（${state.active.n_materials} 种）与合格配方（${state.active.n_recipes} 套）<b>原样保留</b>；</li>
+      <li>核证参考记录保留 <b>${plan.kept_records.length}</b> 条、撤下 <b>${plan.removed_records.length}</b> 条（撤下项留在旧批）；</li>
+      <li>已通过 LP 校验：新批允许的整组材料因子取值与原批<b>完全相同</b>；</li>
+      <li>发布在单个 SQLite 事务内完成；若保存失败，自动沿用当时的生效批次。</li>
+    </ul>
+    <div class="plan-keep mini-note">保留：${plan.kept_records.map(r => esc(r.id)).join("、") || "（无）"}</div>
+    <div class="plan-remove mini-note">撤下：${plan.removed_records.map(r => esc(r.id)).join("、") || "（无）"}</div>
+    <label class="archive-name-label" for="archiveNameInput">新批名称（可选）</label>
+    <input type="text" id="archiveNameInput" class="archive-name-input"
+           placeholder="默认：原批名 + “（年度整理归档）”" maxlength="120">`;
+  $("#archiveModal").hidden = false;
+}
+
+function closeArchiveConfirm() { $("#archiveModal").hidden = true; }
+
+async function confirmArchive() {
+  const plan = state.archivePlan;
+  if (!plan || state.archiveBusy) return;
+  const name = ($("#archiveNameInput")?.value || "").trim();
+  const btn = $("#btnArchiveConfirm");
+  btn.disabled = true;
+  state.archiveBusy = true;
+  try {
+    const body = await apiFetch("/api/archive/commit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        source_batch_id: plan.source_batch_id,
+        selected: archiveCandidatesSorted(),
+        name: name || undefined,
+      }),
+    });
+    closeArchiveConfirm();
+    showAlert("success",
+      `归档新批已发布并生效：${body.batch.batch_no}（保留 ${body.kept_records.length} 条、撤下 ${body.removed_records.length} 条核证记录）；原批 ${body.source_batch_no} 已归档保留。`);
+    await refreshActive({ selectAll: true });
+    toast(`已切换到归档新批 ${body.batch.batch_no}`, "success");
+  } catch (err) {
+    if (err.code === "batch_changed") {
+      closeArchiveConfirm();
+      showAlert("warn", `${err.message} 请重新核对生效批次后再试算。`);
+      await refreshActive({ selectAll: false });
+    } else if (err.code === "save_failed") {
+      showAlert("error", `${err.message} 当前继续沿用原生效批次。`);
+    } else {
+      showAlert("error", `归档确认失败：${err.message}`, err.details || []);
+    }
+  } finally {
+    btn.disabled = false;
+    state.archiveBusy = false;
+  }
+}
+
+async function loadArchiveSample() {
+  clearAlert();
+  toast("正在载入归档示例批次（6 条核证参考）…");
+  try {
+    const body = await apiFetch("/api/load-archive-sample", { method: "POST" });
+    applyActive(body.active, { selectAll: true });
+    showAlert("success",
+      `归档示例已作为新批 ${body.batch.batch_no} 入库并生效。可在“年度整理”区勾选 REF-C、REF-D、REF-E、REF-F 试算。`);
+    runAnalysis();
+    toast(`归档示例批次 ${body.batch.batch_no} 已生效`, "success");
+  } catch (err) {
+    showAlert("error", `归档示例载入失败，原批次继续使用：${err.message}`, err.details || []);
+  }
 }
 
 function renderRecipeTable() {
@@ -167,6 +400,7 @@ function applyActive(batch, { selectAll = false } = {}) {
   state.selected = new Set();
   state.results = null;
   state.expanded = new Set();
+  resetArchiveSelection();
   if (selectAll && batch) {
     batch.data.recipes.forEach((_, i) => state.selected.add(i));
   }
@@ -540,6 +774,7 @@ function bindEvents() {
   dz.addEventListener("drop", e => { const f = e.dataTransfer.files && e.dataTransfer.files[0]; if (f) uploadFile(f); });
 
   $("#btnLoadSample").addEventListener("click", loadSample);
+  $("#btnLoadArchiveSample").addEventListener("click", loadArchiveSample);
   $("#btnPasteUpload").addEventListener("click", uploadPasted);
   $("#btnFillSample").addEventListener("click", async () => {
     try {
@@ -551,7 +786,11 @@ function bindEvents() {
   $("#btnHistory").addEventListener("click", openHistory);
   $("#btnCloseHistory").addEventListener("click", closeHistory);
   $("#historyModal").addEventListener("click", e => { if (e.target === $("#historyModal")) closeHistory(); });
-  document.addEventListener("keydown", e => { if (e.key === "Escape" && !$("#historyModal").hidden) closeHistory(); });
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    if (!$("#archiveModal").hidden) { closeArchiveConfirm(); return; }
+    if (!$("#historyModal").hidden) closeHistory();
+  });
 
   // 配方表勾选（事件委托）
   $("#recipeTable tbody").addEventListener("change", e => {
@@ -618,6 +857,56 @@ function bindEvents() {
     $("#btnExpandAll").textContent = allOpen ? "全部展开明细" : "全部收起明细";
   });
   $("#btnExport").addEventListener("click", exportResults);
+
+  // 年度整理：候选勾选（事件委托，含 10 条上限）
+  $("#archiveTable tbody").addEventListener("change", e => {
+    const chk = e.target.closest(".arc-chk");
+    if (!chk || !state.active) return;
+    const idx = Number(chk.dataset.idx);
+    if (chk.checked) {
+      if (state.archiveCandidates.size >= ARCHIVE_MAX) {
+        chk.checked = false;
+        toast(`待整理记录最多勾选 ${ARCHIVE_MAX} 条`, "error");
+        return;
+      }
+      state.archiveCandidates.add(idx);
+    } else {
+      state.archiveCandidates.delete(idx);
+    }
+    renderArchiveTable();
+  });
+  $("#archiveTable tbody").addEventListener("click", e => {
+    if (e.target.closest("input")) return;
+    const tr = e.target.closest("tr[data-ref-idx]");
+    if (!tr) return;
+    const chk = $(".arc-chk", tr);
+    if (chk.disabled) { toast(`待整理记录最多勾选 ${ARCHIVE_MAX} 条`, "error"); return; }
+    chk.checked = !chk.checked;
+    chk.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  $("#btnArchiveSelectAll").addEventListener("click", () => {
+    const refs = state.active ? (state.active.data.references || []) : [];
+    if (refs.length > ARCHIVE_MAX) {
+      showAlert("warn", `核证记录共 ${refs.length} 条，待整理候选最多 ${ARCHIVE_MAX} 条，请手动勾选。`);
+      return;
+    }
+    state.archiveCandidates = new Set(refs.map((_, i) => i));
+    renderArchiveTable();
+  });
+  $("#btnArchiveClear").addEventListener("click", () => {
+    resetArchiveSelection();
+    renderArchiveTable();
+  });
+  $("#btnArchivePlan").addEventListener("click", runArchivePlan);
+  $("#archivePlanWrap").addEventListener("click", e => {
+    if (e.target.closest("#btnOpenArchiveConfirm")) openArchiveConfirm();
+  });
+  $("#btnCloseArchive").addEventListener("click", closeArchiveConfirm);
+  $("#btnArchiveCancel").addEventListener("click", closeArchiveConfirm);
+  $("#archiveModal").addEventListener("click", e => {
+    if (e.target === $("#archiveModal")) closeArchiveConfirm();
+  });
+  $("#btnArchiveConfirm").addEventListener("click", confirmArchive);
 }
 
 function toggleDetail(k) {

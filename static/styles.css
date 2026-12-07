@@ -311,6 +311,49 @@ table { border-collapse: collapse; width: 100%; font-size: 13px; }
 .toast.error { background: var(--danger); }
 .toast.success { background: var(--brand-dark); }
 
+/* ---------------- 年度整理归档 ---------------- */
+#archiveCard .arc-status { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+#archiveTable tr.checked .arc-status { color: var(--accent); font-weight: 700; }
+#archiveTable input.arc-chk:disabled { cursor: not-allowed; }
+
+.archive-plan {
+  margin-top: 14px; border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 14px 16px; background: #fbfdfc;
+}
+.plan-summary { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+.plan-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 860px) { .plan-columns { grid-template-columns: 1fr; } }
+.plan-block { border-radius: 10px; padding: 10px 12px; border: 1px solid var(--line); }
+.plan-block h4 { font-size: 13.5px; margin-bottom: 8px; }
+.plan-keep { background: var(--ok-soft); border-color: #b7e2c6; }
+.plan-keep h4 { color: var(--ok); }
+.plan-remove { background: var(--accent-soft); border-color: #f0d3a8; }
+.plan-remove h4 { color: var(--accent); }
+.plan-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.plan-list li { font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }
+.plan-list .ok, .plan-list .bad {
+  display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px;
+  font-size: 12px; font-weight: 800; flex: 0 0 auto;
+}
+.plan-list .ok { background: var(--ok); color: #fff; }
+.plan-list .bad { background: var(--accent); color: #fff; }
+.plan-checks { margin-top: 12px; }
+.plan-checks summary { cursor: pointer; font-weight: 700; color: var(--brand-dark); font-size: 13px; }
+.plan-actions { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.mini-note { font-size: 12.5px; padding: 6px 10px; border-radius: 8px; margin-top: 8px; line-height: 1.6; }
+.archive-name-label { display: block; margin: 14px 0 6px; font-weight: 700; font-size: 13px; }
+.archive-name-input {
+  width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px;
+  font-size: 13.5px; font-family: inherit;
+}
+.archive-name-input:focus { outline: 2px solid var(--brand); border-color: var(--brand); }
+.modal-foot {
+  display: flex; justify-content: flex-end; gap: 10px;
+  padding: 14px 20px; border-top: 1px solid var(--line); background: #f7faf8;
+  border-radius: 0 0 14px 14px;
+}
+.modal-foot .btn:disabled { opacity: .55; cursor: wait; }
+
 @media (max-width: 720px) {
   .topbar { padding: 14px 16px; }
   .container { padding: 0 12px; }

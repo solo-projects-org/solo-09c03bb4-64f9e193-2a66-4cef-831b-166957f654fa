@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from . import db
+from .archive import ArchiveError, build_archived_data, normalize_candidates, plan_archive
 from .optimizer import ContradictionError, analyze_selection, assert_feasible
 from .schema import SchemaError, parse_json_bytes
 
@@ -28,8 +29,16 @@ def sample_path() -> Path:
     return db.SAMPLE_PATH
 
 
+def archive_sample_path() -> Path:
+    return db.ARCHIVE_SAMPLE_PATH
+
+
 def load_sample_bytes() -> bytes:
     return sample_path().read_bytes()
+
+
+def load_archive_sample_bytes() -> bytes:
+    return archive_sample_path().read_bytes()
 
 
 def ingest_raw(raw: bytes | str, *, source: str = "upload",
@@ -156,4 +165,137 @@ def run_analysis(selected: Any, *, db_path: Path | str | None = None) -> dict[st
         },
         "selected_recipes": selected_recipes,
         **analysis,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 年度整理：核证参考记录归档（试算 + 确认发布）
+# ---------------------------------------------------------------------------
+
+
+def _ref_brief(data: dict, idx: int) -> dict[str, Any]:
+    ref = data["references"][idx]
+    return {"index": idx, "id": ref["id"], "name": ref["name"],
+            "lo": float(ref["lo"]), "hi": float(ref["hi"])}
+
+
+def run_archive_plan(selected: Any, *,
+                     db_path: Path | str | None = None) -> dict[str, Any]:
+    """对生效批次做归档试算（只读，不写库）：返回最小保留方案与撤下蕴含校验。"""
+    active = get_active_or_raise(db_path)
+    data = active["data"]
+    try:
+        candidates = normalize_candidates(data, selected)
+    except ArchiveError as exc:
+        raise UploadError("bad_archive_selection", str(exc), [], 400) from exc
+
+    try:
+        plan = plan_archive(data, candidates)
+    except ArchiveError as exc:
+        raise UploadError("bad_archive_selection", str(exc), [], 400) from exc
+
+    refs = data["references"]
+    return {
+        "source_batch_id": active["batch_id"],
+        "source_batch_no": active["batch_no"],
+        "source_batch_name": active["name"],
+        "counts": {
+            "materials": active["n_materials"],
+            "recipes": active["n_recipes"],
+            "references": active["n_references"],
+        },
+        "max_candidates": 10,
+        "candidates": [_ref_brief(data, i) for i in plan["candidate_indices"]],
+        "stay_records": [_ref_brief(data, i) for i in plan["stay_indices"]],
+        "kept_records": [_ref_brief(data, i) for i in plan["keep_indices"]],
+        "removed_records": [_ref_brief(data, i) for i in plan["remove_indices"]],
+        "removed_checks": plan["removed_checks"],
+        "n_kept_from_candidates": plan["n_kept_from_candidates"],
+        "n_removed": plan["n_removed"],
+        "equivalent": plan["equivalent"],
+        "subsets_checked": plan["subsets_checked"],
+        "lp_solves": plan["lp_solves"],
+        "elapsed_ms": plan["elapsed_ms"],
+    }
+
+
+def commit_archive(payload: Any, *,
+                   db_path: Path | str | None = None) -> dict[str, Any]:
+    """确认归档：用原材料、原配方与保留参考记录发布新批并切换生效指针。
+
+    并发换报保护：请求必须携带试算时的源批次 id；若生效批次已被换掉，
+    返回 409 ``batch_changed`` 提示重新核对，不写任何数据。
+    保存失败时事务回滚，沿用当时的生效批次。
+    """
+    if not isinstance(payload, dict):
+        raise UploadError("bad_json", "请求体必须是 JSON 对象。", [], 400)
+
+    active = get_active_or_raise(db_path)
+    source_id = payload.get("source_batch_id")
+    if not isinstance(source_id, str) or not source_id.strip():
+        raise UploadError("bad_archive_request",
+                          "缺少 source_batch_id：请先在网页完成归档试算再确认。", [], 400)
+    if source_id != active["batch_id"]:
+        raise UploadError(
+            "batch_changed",
+            f"试算依据的原批已被换掉：试算批次 {source_id}，"
+            f"当前生效批次 {active['batch_no']}（{active['batch_id']}）。请重新核对后再试算归档。",
+            [], 409)
+
+    data = active["data"]
+    try:
+        candidates = normalize_candidates(data, payload.get("selected"))
+        plan = plan_archive(data, candidates)
+    except ArchiveError as exc:
+        raise UploadError("bad_archive_selection", str(exc), [], 400) from exc
+
+    # 再次以 LP 确认新批可行域与原批相同（防止试算与确认之间数据被异常改动）。
+    new_data = build_archived_data(data, plan["keep_indices"],
+                                   new_name=str(payload.get("name") or "").strip() or None)
+    try:
+        assert_feasible(new_data)
+    except ContradictionError as exc:
+        raise UploadError("contradiction", str(exc), [], 422) from exc
+
+    raw_text = json.dumps(new_data, ensure_ascii=False)
+    try:
+        summary = db.save_new_batch(
+            new_data, raw_text=raw_text, source="archive",
+            db_path=db_path)
+    except Exception as exc:  # 事务回滚，原生效批次不动
+        db.record_attempt(ok=False, source="archive", code="save_failed",
+                          reason=f"{type(exc).__name__}: {exc}", db_path=db_path)
+        raise UploadError(
+            "save_failed",
+            f"归档新批保存失败，已沿用当时的生效批次 {active['batch_no']}："
+            f"{type(exc).__name__}: {exc}", [], 500) from exc
+
+    db.record_attempt(ok=True, source="archive", code="ok",
+                      reason=f"{active['batch_no']} -> {summary['batch_no']} "
+                             f"remove={plan['n_removed']}",
+                      batch_id=summary["batch_id"], db_path=db_path)
+    latest = db.get_active_batch(db_path)
+    return {
+        "source_batch_id": active["batch_id"],
+        "source_batch_no": active["batch_no"],
+        "batch": summary,
+        "active": _active_summary(latest) if latest else None,
+        "kept_indices": plan["keep_indices"],
+        "removed_indices": plan["remove_indices"],
+        "kept_records": [_ref_brief(data, i) for i in plan["keep_indices"]],
+        "removed_records": [_ref_brief(data, i) for i in plan["remove_indices"]],
+        "equivalent": plan["equivalent"],
+    }
+
+
+def _active_summary(batch: dict) -> dict[str, Any]:
+    return {
+        "batch_id": batch["batch_id"],
+        "batch_no": batch["batch_no"],
+        "name": batch["name"],
+        "source": batch["source"],
+        "created_at": batch["created_at"],
+        "n_materials": batch["n_materials"],
+        "n_recipes": batch["n_recipes"],
+        "n_references": batch["n_references"],
     }
